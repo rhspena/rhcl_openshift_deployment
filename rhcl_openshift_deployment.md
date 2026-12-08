@@ -3,12 +3,18 @@
 ### **Paso 1: Crear los Namespaces Base**
 
 1. Crea los namespaces necesarios (desde la consola en **Administration > Namespaces** o por CLI):
-   - `istio-csr` (Agente de CSR)
-   - `istio-system` (Plano de control de Service Mesh)
-   - `istio-cni` (Plugin CNI de Istio para Multus)
-   - `ingress-gateway` (Pasarelas de entrada)
-   - `rhcl-system` (Controladores de Red Hat Connectivity Link)
-   - `httpbin-demo` (Aplicación de prueba)
+
+   * `istio-csr` (Agente de CSR)
+
+   * `istio-system` (Plano de control de Service Mesh)
+
+   * `istio-cni` (Plugin CNI de Istio para Multus)
+
+   * `ingress-gateway` (Pasarelas de entrada)
+
+   * `rhcl-system` (Controladores de Red Hat Connectivity Link)
+
+   * `httpbin-demo` (Aplicación de prueba)
 
 2. Habilita la inyección automática de sidecars en `httpbin-demo`:
 
@@ -16,16 +22,25 @@
 oc label namespace httpbin-demo istio-injection=enabled
 ```
 
----
-
 ### **Paso 2: Instalar los Operadores Principales**
 
 1. Ve a **Operators > OperatorHub**.
+
 2. Asegúrate de tener instalado **cert-manager Operator for Red Hat OpenShift**.
+
+   > **Nota:** No es necesario crear manualmente los namespaces `cert-manager-operator` ni `cert-manager`; OperatorHub crea el primero al instalar el operador, y el propio operador crea el segundo al arrancar.
+
 3. Instala **Red Hat OpenShift Service Mesh 3** (en `openshift-operators`).
+
 4. Instala **Red Hat Connectivity Link** (configurado para gestionar `rhcl-system`).
 
----
+*Verificación antes de continuar:*
+
+```bash
+oc get pods -n cert-manager
+```
+
+Los tres pods (`cert-manager`, `cert-manager-cainjector` y `cert-manager-webhook`) deben aparecer en estado `1/1 Running`.
 
 ### **Paso 3: Configurar los Emisores de Certificados (`cert-manager`) e `IstioCSR`**
 
@@ -97,8 +112,6 @@ spec:
     logLevel: 1
 ```
 
----
-
 ### **Paso 4: Desplegar `IstioCNI`, el Plano de Control de Istio y Kuadrant**
 
 1. Despliega **`IstioCNI`** (obligatorio en OpenShift para que Multus cree el `NetworkAttachmentDefinition` `default/istio-cni`):
@@ -140,13 +153,13 @@ spec: {}
 ```
 
 *Verificación antes de continuar:*
+
 ```bash
 oc get istiocni,istio -A
 oc get network-attachment-definitions -n default
 ```
-Debes ver `istio-cni` listado en `default` y `istiod` en `1/1 Running`.
 
----
+Debes ver `istio-cni` listado en `default` y `istiod` en `1/1 Running`.
 
 ### **Paso 5: Desplegar la Aplicación `httpbin` (Adaptada para OpenShift)**
 
@@ -192,8 +205,6 @@ spec:
 
 *Verificación:* `oc get pods -n httpbin-demo` debe mostrar `2/2 Running`.
 
----
-
 ### **Paso 6: Generar el Certificado TLS para el Ingress**
 
 ```yaml
@@ -211,8 +222,6 @@ spec:
   dnsNames:
     - "httpbin.apps.spena-ocp.undani.com"
 ```
-
----
 
 ### **Paso 7: Crear el Recurso `Gateway` (HTTP/HTTPS)**
 
@@ -243,8 +252,6 @@ spec:
           from: All
 ```
 
----
-
 ### **Paso 8: Exponer mediante OpenShift `Route` (TLS Passthrough)**
 
 ```yaml
@@ -265,8 +272,6 @@ spec:
     termination: passthrough
     insecureEdgePolicy: Redirect
 ```
-
----
 
 ### **Paso 9: Enrutar la Aplicación con `HTTPRoute`**
 
@@ -296,8 +301,6 @@ spec:
           port: 80
 ```
 
----
-
 ### **Paso 10: Aplicar la Política de Rate Limiting (Kuadrant v1 / CEL)**
 
 ```yaml
@@ -320,8 +323,6 @@ spec:
         - predicate: request.method == 'GET'
 ```
 
----
-
 ### **Paso 11: Validación y Demostración**
 
 ```powershell
@@ -331,4 +332,4 @@ for ($i=1; $i -le 8; $i++) {
 }
 ```
 
-- **Resultado esperado:** Peticiones 1 a 5 responden `200 OK`; peticiones 6 a 8 responden `429 Too Many Requests`.
+* **Resultado esperado:** Peticiones 1 a 5 responden `200 OK`; peticiones 6 a 8 responden `429 Too Many Requests`.
