@@ -1,13 +1,37 @@
 # Despliegue de Red Hat Connectivity Link (RHCL) + Service Mesh 3
 
-### **Paso 1: Configurar los Emisores de Certificados (cert-manager)**
+### **Paso 1: Crear los Namespaces Base**
 
-1. Ve a **Administration** > **Namespaces** > **Create Namespace**.
-2. Crea los siguientes namespaces:
-   - `istio-csr` (Agente de CSR, Certificate Signing Request)
+1. Crea los namespaces necesarios (desde la consola en **Administration > Namespaces** o por CLI):
+   - `istio-csr` (Agente de CSR)
    - `istio-system` (Plano de control de Service Mesh)
-3. En la consola web de OpenShift, haz clic en el ícono de **"+" (Import YAML)**.
-4. Pega el siguiente manifiesto y haz clic en **Create**:
+   - `istio-cni` (Plugin CNI de Istio para Multus)
+   - `ingress-gateway` (Pasarelas de entrada)
+   - `rhcl-system` (Controladores de Red Hat Connectivity Link)
+   - `httpbin-demo` (Aplicación de prueba)
+
+2. Habilita la inyección automática de sidecars en `httpbin-demo`:
+
+```bash
+oc label namespace httpbin-demo istio-injection=enabled
+```
+
+---
+
+### **Paso 2: Instalar los Operadores Principales**
+
+1. Ve a **Operators > OperatorHub**.
+2. Asegúrate de tener instalado **cert-manager Operator for Red Hat OpenShift**.
+3. Instala **Red Hat OpenShift Service Mesh 3** (en `openshift-operators`).
+4. Instala **Red Hat Connectivity Link** (configurado para gestionar `rhcl-system`).
+
+---
+
+### **Paso 3: Configurar los Emisores de Certificados (`cert-manager`) e `IstioCSR`**
+
+> **Nota:** El `Certificate` de la CA raíz (`rhcl-root-ca`) **debe crearse en el namespace de `cert-manager`** (por defecto `cert-manager`) para que el `ClusterIssuer` pueda leer `rhcl-root-ca-secret` sin desfasarse.
+
+1. Haz clic en **"+" (Import YAML)** y aplica el siguiente manifiesto:
 
 ```yaml
 apiVersion: cert-manager.io/v1
@@ -21,7 +45,7 @@ apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
   name: rhcl-root-ca
-  namespace: istio-system
+  namespace: cert-manager
 spec:
   isCA: true
   commonName: rhcl-root-ca
@@ -43,7 +67,7 @@ spec:
     secretName: rhcl-root-ca-secret
 ```
 
-5. Despliega el recurso IstioCSR apuntando al emisor **rhcl-ca-issuer** que acabamos de crear:
+2. Despliega el recurso `IstioCSR` apuntando al emisor `rhcl-ca-issuer`:
 
 ```yaml
 apiVersion: operator.openshift.io/v1alpha1
@@ -75,27 +99,21 @@ spec:
 
 ---
 
-### **Paso 2: Crear los Namespaces Base**
+### **Paso 4: Desplegar `IstioCNI`, el Plano de Control de Istio y Kuadrant**
 
-1. Ve a **Administration** > **Namespaces** > **Create Namespace**.
-2. Crea los siguientes namespaces:
-   - `ingress-gateway` (Pasarelas de entrada)
-   - `rhcl-system` (Controladores de Red Hat Connectivity Link)
-   - `demo-app` (Aplicación de prueba)
+1. Despliega **`IstioCNI`** (obligatorio en OpenShift para que Multus cree el `NetworkAttachmentDefinition` `default/istio-cni`):
 
----
+```yaml
+apiVersion: sailoperator.io/v1
+kind: IstioCNI
+metadata:
+  name: default
+spec:
+  namespace: istio-cni
+  profile: openshift
+```
 
-### **Paso 3: Instalar los Operadores Principales**
-
-1. Ve a **Operators** > **OperatorHub**.
-2. Instala **Red Hat OpenShift Service Mesh 3** (en el namespace `openshift-operators`).
-3. Busca e instala **Red Hat Connectivity Link** (configurado para gestionar `rhcl-system`).
-
----
-
-### **Paso 4: Desplegar el Plano de Control de Istio y el Control Global de Kuadrant**
-
-1. Haz clic en **"+" (Import YAML)** y despliega el plano de control:
+2. Despliega el plano de control de **`Istio`**:
 
 ```yaml
 apiVersion: sailoperator.io/v1
@@ -110,7 +128,7 @@ spec:
   version: v1.31.1
 ```
 
-2. Inicializa el objeto de control global de Kuadrant en `rhcl-system` (necesario para habilitar el estado `Enforced: True` en las políticas):
+3. Inicializa el objeto de control global de **`Kuadrant`** en `rhcl-system`:
 
 ```yaml
 apiVersion: kuadrant.io/v1beta1
@@ -121,19 +139,25 @@ metadata:
 spec: {}
 ```
 
+*Verificación antes de continuar:*
+```bash
+oc get istiocni,istio -A
+oc get network-attachment-definitions -n default
+```
+Debes ver `istio-cni` listado en `default` y `istiod` en `1/1 Running`.
+
 ---
 
 ### **Paso 5: Desplegar la Aplicación `httpbin` (Adaptada para OpenShift)**
 
-1. Haz clic en **"+" (Import YAML)**.
-2. Pega el manifiesto (parcheado a `targetPort: 8080` para evitar bloqueos por ejecutar como usuario _non-root_):
+Aplica el siguiente manifiesto usando `go-httpbin:2.26.0` (imagen nativa *non-root* en puerto `8080`):
 
 ```yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: httpbin
-  namespace: demo-app
+  namespace: httpbin-demo
 spec:
   replicas: 1
   selector:
@@ -146,18 +170,17 @@ spec:
     spec:
       containers:
         - name: httpbin
-          image: kennethreitz/httpbin
-          command: ["gunicorn", "httpbin:app", "-b", "0.0.0.0:8080"]
+          image: docker.io/mccutchen/go-httpbin:2.26.0
           ports:
             - containerPort: 8080
               protocol: TCP
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: httpbin
-  namespace: demo-app
+  namespace: httpbin-demo
 spec:
   ports:
     - name: http
@@ -167,11 +190,11 @@ spec:
     app: httpbin
 ```
 
+*Verificación:* `oc get pods -n httpbin-demo` debe mostrar `2/2 Running`.
+
 ---
 
 ### **Paso 6: Generar el Certificado TLS para el Ingress**
-
-Crea el secreto de certificado en `ingress-gateway` que utilizará el listener HTTPS del Gateway:
 
 ```yaml
 apiVersion: cert-manager.io/v1
@@ -191,9 +214,7 @@ spec:
 
 ---
 
-### **Paso 7: Crear el Recurso Gateway (HTTP/HTTPS)**
-
-Despliega el `Gateway` con soporte para puerto 80 e inspección/terminación TLS en puerto 443:
+### **Paso 7: Crear el Recurso `Gateway` (HTTP/HTTPS)**
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -224,9 +245,7 @@ spec:
 
 ---
 
-### **Paso 8: Exponer mediante OpenShift Route (TLS Passthrough)**
-
-Para permitir que el tráfico externo atraviese la capa de OpenShift y llegue directamente a Envoy, crea la siguiente `Route` nativa:
+### **Paso 8: Exponer mediante OpenShift `Route` (TLS Passthrough)**
 
 ```yaml
 apiVersion: route.openshift.io/v1
@@ -251,14 +270,12 @@ spec:
 
 ### **Paso 9: Enrutar la Aplicación con `HTTPRoute`**
 
-Enlaza tu dominio real con la pasarela y la aplicación `httpbin`:
-
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
   name: httpbin-route
-  namespace: demo-app
+  namespace: httpbin-demo
 spec:
   parentRefs:
     - group: gateway.networking.k8s.io
@@ -283,14 +300,12 @@ spec:
 
 ### **Paso 10: Aplicar la Política de Rate Limiting (Kuadrant v1 / CEL)**
 
-Aplica la regla de limitación (máximo 5 peticiones GET cada 10 segundos) utilizando la sintaxis formal en expresiones CEL (`predicate`):
-
 ```yaml
 apiVersion: kuadrant.io/v1
 kind: RateLimitPolicy
 metadata:
   name: httpbin-ratelimit
-  namespace: demo-app
+  namespace: httpbin-demo
 spec:
   targetRef:
     group: gateway.networking.k8s.io
@@ -308,8 +323,6 @@ spec:
 ---
 
 ### **Paso 11: Validación y Demostración**
-
-Ejecuta una ráfaga desde la terminal PowerShell para comprobar que la regla se aplica en tiempo real:
 
 ```powershell
 for ($i=1; $i -le 8; $i++) {
